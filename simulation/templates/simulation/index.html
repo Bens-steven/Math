@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <title>{{ titre_projet }}</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #1a1a1a;
+            color: #ffffff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        header {
+            background-color: #222;
+            width: 100%;
+            padding: 15px;
+            text-align: center;
+            border-bottom: 2px solid #333;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.5);
+        }
+        h1 {
+            margin: 0;
+            color: #a8e6cf;
+            font-size: 22px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+        #simCanvas {
+            margin-top: 20px;
+            background-color: #4d822b;
+            border: 3px solid #333;
+            border-radius: 8px;
+            box-shadow: 0 5px 25px rgba(0,0,0,0.7);
+        }
+        .controls {
+            margin-top: 15px;
+            text-align: center;
+            background: #282828;
+            padding: 20px;
+            border-radius: 10px;
+            width: 800px;
+            border: 1px solid #444;
+        }
+        .slider-label { font-size: 16px; color: #a8e6cf; font-weight: bold; }
+        hr { border: 0; border-top: 1px solid #444; margin: 15px 0; }
+        button {
+            background: #444;
+            color: white;
+            border: 1px solid #666;
+            padding: 8px 15px;
+            margin: 0 5px;
+            cursor: pointer;
+            border-radius: 4px;
+            transition: 0.3s;
+        }
+        button:hover { background: #555; border-color: #a8e6cf; }
+        .btn-pointe { background-color: #8b0000; border-color: #ff4c4c; }
+        .btn-nuit { background-color: #00008b; border-color: #4c4cff; }
+        .module-title { color: #ffca3a; font-weight: bold; font-size: 18px; margin-bottom: 10px; display: block; }
+    </style>
+</head>
+<body>
+
+    <header>
+        <h1>{{ titre_projet }}</h1>
+    </header>
+
+    <canvas id="simCanvas" width="800" height="600"></canvas>
+
+    <div class="controls">
+        <span class="module-title">Module 3 : Scénarios (Méthode de Monte Carlo)</span>
+        <div style="margin-top: 10px; margin-bottom: 15px;">
+            <button onclick="setScenario('Normal')">Trafic Normal</button>
+            <button class="btn-pointe" onclick="setScenario('Pointe')">Heure de Pointe</button>
+            <button class="btn-nuit" onclick="setScenario('Nuit')">Trafic de Nuit</button>
+        </div>
+        
+        <label class="slider-label">
+            Taux de Véhicules Autonomes (AV) : <span id="ratioVal">30</span>%
+        </label><br>
+        <input type="range" id="autoRatio" min="0" max="100" value="30" style="width: 400px; margin-top: 10px;">
+        
+        <hr>
+        
+        <label class="slider-label">Contrôle du Flux (Chaîne de Markov) :</label><br>
+        <div style="margin-top: 10px;">
+            <label style="margin-right: 15px; cursor: pointer;">
+                <input type="checkbox" id="autoMarkov" checked> Transition Automatique
+            </label>
+            <button onclick="setMarkov(0)">Forcer Fluide</button>
+            <button onclick="setMarkov(1)">Forcer Ralenti</button>
+            <button onclick="setMarkov(2)">Forcer Bouchon</button>
+        </div>
+
+        <hr>
+        
+        <span class="module-title">Module 4 : Optimisation Intelligente</span>
+        <label style="font-size: 16px; cursor: pointer;">
+            <input type="checkbox" id="smartLights" checked> Activer l'IA des Feux (Adaptation au volume de la file)
+        </label>
+    </div>
+
+    <script>
+        // ==========================================
+        // 1. LIAISON BACKEND DJANGO (PYTHON)
+        // ==========================================
+        const transitionMatrix = {{ matrice_markov_json|safe }};
+        const theorieFiles = {{ files_attente_json|safe }};
+
+        const canvas = document.getElementById("simCanvas");
+        const ctx = canvas.getContext("2d");
+
+        const roadWidth = 60;
+        const hc = 300; 
+        const vc = 400; 
+
+        let totalWaitTime = 0;
+        let carsPassed = 0;
+        let vehicles = [];
+        
+        // NOUVEAU : Gestion des scénarios
+        let currentScenario = "Normal";
+
+        function setScenario(scen) {
+            currentScenario = scen;
+        }
+
+        // ==========================================
+        // 2. CLASSE VEHICLE
+        // ==========================================
+        class Vehicle {
+            constructor(x, y, angle, laneId) {
+                this.x = x;
+                this.y = y;
+                this.angle = angle;
+                this.laneId = laneId; 
+
+                const ratioSlider = document.getElementById("autoRatio").value / 100;
+                this.isAuto = Math.random() < ratioSlider;
+
+                this.v0 = 2.5 + Math.random() * 1.5; 
+                this.speed = this.v0; 
+                this.a = 0.1; 
+                this.b = 0.2; 
+                
+                if (this.isAuto) {
+                    this.T = 0.5; 
+                    this.s0 = 10; 
+                    this.color = "#00FFFF"; 
+                } else {
+                    this.T = 1.5; 
+                    this.s0 = 25; 
+                    const carColors = ["#0000FF", "#FF0000", "#FFA500", "#FFFFFF", "#FFFF00"];
+                    this.color = carColors[Math.floor(Math.random() * carColors.length)];
+                }
+
+                this.length = 22; 
+                this.width = 11;
+                this.active = true;
+                this.waitTime = 0; 
+            }
+
+            move(allVehicles) {
+                let leadVehicle = null;
+                let minDistance = Infinity;
+
+                let isRed = (this.laneId < 2) ? trafficLight.verticalGreen : !trafficLight.verticalGreen;
+                let stopLineDist = Infinity;
+
+                if (isRed) {
+                    if (this.laneId === 0 && this.x < vc - roadWidth/2) stopLineDist = (vc - roadWidth/2) - this.x;
+                    else if (this.laneId === 1 && this.x > vc + roadWidth/2) stopLineDist = this.x - (vc + roadWidth/2);
+                    else if (this.laneId === 2 && this.y < hc - roadWidth/2) stopLineDist = (hc - roadWidth/2) - this.y;
+                    else if (this.laneId === 3 && this.y > hc + roadWidth/2) stopLineDist = this.y - (hc + roadWidth/2);
+                    
+                    if (stopLineDist !== Infinity) {
+                        let distToStop = stopLineDist - this.length/2 - 5; 
+                        if (distToStop > 0 && distToStop < minDistance) {
+                            minDistance = distToStop;
+                            leadVehicle = {speed: 0}; 
+                        }
+                    }
+                }
+
+                allVehicles.forEach(v => {
+                    if (v !== this && v.laneId === this.laneId) {
+                        let isAhead = false;
+                        if (this.angle === 0 && v.x > this.x) isAhead = true;
+                        else if (this.angle === Math.PI && v.x < this.x) isAhead = true;
+                        else if (this.angle === Math.PI/2 && v.y > this.y) isAhead = true;
+                        else if (this.angle === -Math.PI/2 && v.y < this.y) isAhead = true;
+
+                        if (isAhead) {
+                            let dist = Math.sqrt((this.x - v.x)**2 + (this.y - v.y)**2) - this.length;
+                            if (dist > 0 && dist < minDistance) {
+                                minDistance = dist;
+                                leadVehicle = v;
+                            }
+                        }
+                    }
+                });
+
+                let acceleration = this.a * (1 - Math.pow((this.speed / this.v0), 4)); 
+                if (leadVehicle) {
+                    let delta_v = this.speed - leadVehicle.speed;
+                    let s_star = this.s0 + Math.max(0, this.speed * this.T + (this.speed * delta_v) / (2 * Math.sqrt(this.a * this.b)));
+                    acceleration -= this.a * Math.pow((s_star / minDistance), 2);
+                }
+
+                this.speed += acceleration;
+                if (this.speed < 0) this.speed = 0; 
+
+                if (this.speed < 0.2) this.waitTime += 1/60;
+
+                this.x += Math.cos(this.angle) * this.speed;
+                this.y += Math.sin(this.angle) * this.speed;
+
+                if (this.x > 850 || this.x < -50 || this.y > 650 || this.y < -50) {
+                    this.active = false;
+                    totalWaitTime += this.waitTime;
+                    carsPassed++;
+                }
+            }
+
+            draw(ctx) {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                ctx.rotate(this.angle);
+                ctx.fillStyle = this.color;
+                ctx.strokeStyle = "black";
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.roundRect(-this.length/2, -this.width/2, this.length, this.width, 3);
+                ctx.fill(); ctx.stroke();
+                ctx.fillStyle = "white";
+                ctx.fillRect(this.length/2 - 4, -this.width/2 + 1, 3, 2);
+                ctx.fillRect(this.length/2 - 4, this.width/2 - 3, 3, 2);
+                ctx.restore();
+            }
+        }
+
+        // ==========================================
+        // 3. LOGIQUE DES FEUX & MARKOV
+        // ==========================================
+        const trafficLight = { verticalGreen: true, timer: 0, interval: 300, baseInterval: 300 };
+
+        function drawTrafficLights() {
+            const lSize = 9;
+            const drawLight = (x, y, isGreen) => {
+                ctx.fillStyle = "black"; ctx.fillRect(x-12, y-12, 24, 24);
+                ctx.fillStyle = isGreen ? "#00FF00" : "#FF0000";
+                ctx.beginPath(); ctx.arc(x, y, lSize, 0, Math.PI*2); ctx.fill();
+                ctx.strokeStyle = "white"; ctx.lineWidth = 1; ctx.stroke();
+            };
+            drawLight(vc - roadWidth/2 - 20, hc - roadWidth/2 - 20, trafficLight.verticalGreen);
+            drawLight(vc + roadWidth/2 + 20, hc + roadWidth/2 + 20, trafficLight.verticalGreen);
+            drawLight(vc - roadWidth/2 - 20, hc + roadWidth/2 + 20, !trafficLight.verticalGreen);
+            drawLight(vc + roadWidth/2 + 20, hc - roadWidth/2 - 20, !trafficLight.verticalGreen);
+        }
+
+        const markovStates = ["Fluide", "Ralenti", "Bouchon"];
+        let currentState = 0; 
+        let markovTimer = 0;
+
+        function updateMarkovState() {
+            let rand = Math.random();
+            let probSum = 0;
+            for(let i = 0; i < 3; i++) {
+                probSum += transitionMatrix[currentState][i];
+                if(rand <= probSum) { currentState = i; break; }
+            }
+        }
+
+        // NOUVEAU : Méthode de Monte Carlo combinée aux Scénarios
+        function monteCarloSpawner() {
+            let spawnProb = theorieFiles.lambda_base;
+            
+            // 1. Variation selon le scénario choisi
+            if (currentScenario === "Pointe") spawnProb *= 4.0; // Explosion du trafic
+            if (currentScenario === "Nuit") spawnProb *= 0.2;   // Trafic très calme
+
+            // 2. Variation selon l'état de Markov
+            if (currentState === 1) spawnProb *= 2.0; 
+            if (currentState === 2) spawnProb *= 3.0; 
+
+            // 3. Tirage aléatoire (Monte Carlo)
+            if (Math.random() < spawnProb) {
+                const lane = Math.floor(Math.random() * 4);
+                let x, y, angle;
+                if (lane === 0) { x = -20; y = hc + 15; angle = 0; }
+                else if (lane === 1) { x = 820; y = hc - 15; angle = Math.PI; }
+                else if (lane === 2) { x = vc - 15; y = -20; angle = Math.PI/2; }
+                else if (lane === 3) { x = vc + 15; y = 620; angle = -Math.PI/2; }
+
+                if (!vehicles.some(v => v.laneId === lane && Math.sqrt((v.x-x)**2+(v.y-y)**2) < 45)) {
+                    vehicles.push(new Vehicle(x, y, angle, lane));
+                }
+            }
+        }
+
+        // ==========================================
+        // 4. DESSIN & BOUCLE PRINCIPALE
+        // ==========================================
+        function drawRoads() {
+            ctx.fillStyle = "#333"; 
+            ctx.fillRect(0, hc - roadWidth/2, 800, roadWidth);
+            ctx.fillRect(vc - roadWidth/2, 0, roadWidth, 600);
+            ctx.strokeStyle = "white"; ctx.lineWidth = 2;
+            ctx.setLineDash([]);
+            ctx.strokeRect(0, hc - roadWidth/2, 800, roadWidth);
+            ctx.strokeRect(vc - roadWidth/2, 0, roadWidth, 600);
+            ctx.strokeStyle = "#FFD700"; ctx.setLineDash([15, 15]);
+            ctx.beginPath(); ctx.moveTo(0, hc); ctx.lineTo(800, hc);
+            ctx.moveTo(vc, 0); ctx.lineTo(vc, 600); ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        function drawDashboard(avgSpeed, qSize) {
+            ctx.fillStyle = "rgba(0, 0, 0, 0.85)";
+            ctx.roundRect(15, 15, 270, 205, 10); ctx.fill();
+            
+            ctx.fillStyle = "#a8e6cf"; ctx.font = "bold 14px Arial";
+            ctx.fillText("TABLEAU DE BORD", 30, 40);
+            
+            ctx.fillStyle = "white"; ctx.font = "13px Arial";
+            ctx.fillText(`Véhicules actifs : ${vehicles.length}`, 30, 65);
+            ctx.fillText(`Vitesse moyenne : ${(avgSpeed * 10).toFixed(1)} km/h`, 30, 85);
+            ctx.fillText(`État Markov : ${markovStates[currentState]}`, 30, 105);
+            
+            // NOUVEAU : Affichage du scénario
+            let scenColor = currentScenario === "Pointe" ? "#ff4c4c" : (currentScenario === "Nuit" ? "#4c4cff" : "white");
+            ctx.fillStyle = scenColor;
+            ctx.fillText(`Scénario : ${currentScenario}`, 30, 125);
+            
+            ctx.fillStyle = "#ffca3a";
+            ctx.fillText(`File d'attente (Lq) : ${qSize} vhc`, 30, 155);
+            let wq = carsPassed > 0 ? (totalWaitTime / carsPassed).toFixed(1) : 0;
+            ctx.fillText(`Attente moy. (Wq) : ${wq} s`, 30, 175);
+            
+            ctx.fillStyle = "#00FFFF";
+            let mode = document.getElementById("smartLights").checked ? "IA ADAPTATIF" : "FIXE";
+            ctx.fillText(`Mode Feux : ${mode}`, 30, 195);
+        }
+
+        function setMarkov(state) {
+            currentState = state; markovTimer = 0;
+            document.getElementById("autoMarkov").checked = false;
+        }
+
+        function loop() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            drawRoads();
+
+            if (document.getElementById("autoMarkov").checked && ++markovTimer >= 180) {
+                updateMarkovState(); markovTimer = 0;
+            }
+
+            let wH = 0, wV = 0;
+            vehicles.forEach(v => {
+                if (Math.sqrt((v.x-vc)**2 + (v.y-hc)**2) < 180 && v.speed < 0.5) {
+                    if (v.laneId < 2) wH++; else wV++;
+                }
+            });
+
+            if (document.getElementById("smartLights").checked) {
+                if ((trafficLight.verticalGreen && wH > wV + 2) || (!trafficLight.verticalGreen && wV > wH + 2)) {
+                    if (trafficLight.timer > 120) trafficLight.timer = trafficLight.interval + 1;
+                }
+            }
+
+            if (++trafficLight.timer > trafficLight.interval) {
+                trafficLight.verticalGreen = !trafficLight.verticalGreen;
+                trafficLight.timer = 0;
+            }
+
+            drawTrafficLights();
+            monteCarloSpawner();
+
+            let tSpeed = 0;
+            vehicles.forEach(v => { v.move(vehicles); v.draw(ctx); tSpeed += v.speed; });
+            
+            drawDashboard(vehicles.length > 0 ? tSpeed/vehicles.length : 0, wH + wV);
+            vehicles = vehicles.filter(v => v.active);
+            requestAnimationFrame(loop);
+        }
+
+        document.getElementById("autoRatio").oninput = (e) => document.getElementById("ratioVal").innerText = e.target.value;
+        loop();
+    </script>
+</body>
+</html>
